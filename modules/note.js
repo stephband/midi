@@ -190,7 +190,7 @@ export function toRootNumber(name) {
 /* noteNames exported because used by Scribe, but TODO a toNoteName that returns
 a name without an octave. */
 export const noteNames = [
-    'C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'B♭', 'B'
+    'C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'
 ];
 
 /**

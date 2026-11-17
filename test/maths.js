@@ -8,6 +8,9 @@ import {
     int7ToSignedFloat,
     int14ToFloat,
     int14ToSignedFloat,
+    int16ToFloat,
+    int32ToFloat,
+    int32ToSignedFloat,
     int14ToLSB,
     int14ToMSB,
     signedFloatToInt7,
@@ -68,6 +71,25 @@ test('MIDI maths functions', function(run, log, fixture) {
         equals(int14ToSignedFloat(16383), 1);
         done();
 	});
+
+    run('int16ToFloat()', function(equals, done) {
+        equals(int16ToFloat(0), 0);
+        equals(int16ToFloat(65535), 1);
+        done();
+    });
+
+    run('int32ToFloat()', function(equals, done) {
+        equals(int32ToFloat(0), 0);
+        equals(int32ToFloat(0xFFFFFFFF), 1);
+        done();
+    });
+
+    run('int32ToSignedFloat()', function(equals, done) {
+        equals(int32ToSignedFloat(0), -1);
+        equals(int32ToSignedFloat(0x80000000), 0);
+        equals(int32ToSignedFloat(0xFFFFFFFF), 1);
+        done();
+    });
 
     run('int14ToLSB()', function(equals, done) {
         equals(int14ToLSB(0), 0);

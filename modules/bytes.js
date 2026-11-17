@@ -192,6 +192,50 @@ export function int14ToSignedFloat(n) {
 }
 
 /**
+int16ToFloat(n)
+
+Returns a float in the range `0`-`1` for values of `n` in the range `0`-`65535`.
+
+    int16ToFloat(0);       // 0
+    int16ToFloat(65535);   // 1
+*/
+
+export function int16ToFloat(n) {
+	return n / 65535;
+}
+
+/**
+int32ToFloat(n)
+
+Returns a float in the range `0`-`1` for values of `n` in the range `0`-`4294967295`.
+
+    int32ToFloat(0);           // 0
+    int32ToFloat(0xFFFFFFFF);  // 1
+*/
+
+export function int32ToFloat(n) {
+	return n / 0xFFFFFFFF;
+}
+
+/**
+int32ToSignedFloat(n)
+
+Returns a float in the range `-1`-`1` for values of `n` in the range `0`-`4294967295`.
+The input integer is mapped so that `0x80000000` returns `0`, the centre of the
+range, as per the MIDI 2.0 spec for 32-bit pitch bend and centred controllers.
+
+```js
+int32ToSignedFloat(0);           // -1
+int32ToSignedFloat(0x80000000);  // 0
+int32ToSignedFloat(0xFFFFFFFF);  // 1
+```
+*/
+
+export function int32ToSignedFloat(n) {
+	return n < 0x80000000 ? n / 0x80000000 - 1 : (n - 0x80000000) / 0x7FFFFFFF ;
+}
+
+/**
 int14ToLSB(n)
 
 Returns the least significant 7-bit data byte of an unsigned 14-bit integer (in
