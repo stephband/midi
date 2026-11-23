@@ -1,7 +1,7 @@
 
-import nothing from 'fn/nothing.js';
-import remove  from 'fn/remove.js';
-import Stream  from 'fn/stream/stream.js';
+import nothing    from 'fn/nothing.js';
+import remove     from 'fn/remove.js';
+import ColdStream from 'fn/stream/cold-stream.js';
 import { log, logGroup, logGroupEnd } from './log.js';
 
 
@@ -53,7 +53,7 @@ function statechange(e) {
             nothing ;
 
         let n = -1;
-        while (streams[++n]) Stream.push(streams[n], port);
+        while (streams[++n]) ColdStream.push(streams[n], port);
     }
 }
 
@@ -64,7 +64,7 @@ Creates a stream of MIDI input ports. A port is streamed whenever its `.state`
 is `'connected'` and its `.connection` is `'open'`.
 **/
 
-export class MIDIInputs extends Stream {
+export class MIDIInputs extends ColdStream {
     start() {
         request().then((midi) => {
             // In case stream was stopped before promise resolved
@@ -77,7 +77,7 @@ export class MIDIInputs extends Stream {
                 // when port.connection changes
                 port._state = port.state;
                 if (port.state === 'connected') {
-                    Stream.push(this, port);
+                    ColdStream.push(this, port);
                 }
             }
 
@@ -99,7 +99,7 @@ Creates a stream of MIDI output ports. A port is streamed whenever its `.state`
 is `'connected'` and its `.connection` is `'open'`.
 **/
 
-export class MIDIOutputs extends Stream {
+export class MIDIOutputs extends ColdStream {
     start() {
         request().then((midi) => {
             // In case stream was stopped before promise resolved
@@ -112,7 +112,7 @@ export class MIDIOutputs extends Stream {
                 // when port.connection changes
                 port._state = port.state;
                 if (port.state === 'connected') {
-                    Stream.push(this, port);
+                    ColdStream.push(this, port);
                 }
             }
 

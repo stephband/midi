@@ -1,7 +1,7 @@
 
 import overload         from 'fn/overload.js';
 import remove           from 'fn/remove.js';
-import Stream           from 'fn/stream/stream.js';
+import ColdStream       from 'fn/stream/cold-stream.js';
 import { MIDIInputs }   from './ports.js';
 import { toStatus }     from './status.js';
 import { toNoteNumber } from './note.js';
@@ -76,7 +76,7 @@ function fire(e) {
 }
 
 function push(e, stream) {
-    Stream.push(stream, e);
+    ColdStream.push(stream, e);
     return e;
 }
 
@@ -342,7 +342,7 @@ events({ port: '0123', channel: 4, type: 'control', name: 64 }}, stream);
 
 let init = 0;
 
-class MIDIEvents extends Stream {
+class MIDIEvents extends ColdStream {
     constructor(selector = {}) {
         super();
         this.selector = selector;
@@ -370,7 +370,7 @@ class MIDIEvents extends Stream {
         const id   = selector.port || 'undefined';
         const root = ports[id] || (ports[id] = {});
         removeSelectorRoute(this.selector, root, this);
-        return Stream.stop(this);
+        return ColdStream.stop(this);
     }
 }
 
