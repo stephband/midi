@@ -127,5 +127,5 @@ Returns a value in the range `0`-`127` from a shorthand controller `name`.
 */
 
 export function toControlNumber(name) {
-	return numbers[name] || +name;
+    return numbers[name] !== undefined ? numbers[name] : +name ;
 }

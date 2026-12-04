@@ -229,7 +229,7 @@ toNoteOctave(69);     // 4
 export function toNoteOctave(n) {
     return typeof n === 'number' ?
         Math.floor(n / 12) - 1 :
-        noteNumbers[(rnoteoctave.exec(name) || nothing)[0]] ;
+        parseInt((rnoteoctave.exec(n) || nothing)[0], 10) ;
 }
 
 /**

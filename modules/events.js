@@ -1,120 +1,185 @@
 
-import overload         from 'fn/overload.js';
-import remove           from 'fn/remove.js';
-import ColdStream       from 'fn/stream/cold-stream.js';
-import { MIDIInputs }   from './ports.js';
-import { toStatus }     from './status.js';
-import { toNoteNumber } from './note.js';
+import overload            from 'fn/overload.js';
+import remove              from 'fn/remove.js';
+import Stream              from 'fn/stream/stream.js';
+import ColdStream          from 'fn/stream/cold-stream.js';
+import { MIDIInputs }      from './ports.js';
+import { toStatus }        from './status.js';
+import { toNoteNumber }    from './note.js';
 import { toControlNumber } from './control.js';
-import { createMessage, normalise }         from './message.js';
-import { log, logGroup, logGroupEnd } from './log.js';
+import { normalise }       from './message.js';
+import { log }             from './log.js';
 
 
-const A           = Array.prototype;
-const assign      = Object.assign;
-const create      = Object.create;
-const performance = window.performance;
+const create = Object.create;
 
+// Channel message types registered when a selector specifies only `channel`
+const CHANNEL_TYPES   = ['note', 'control', 'pitch', 'polytouch', 'channeltouch', 'program'];
+const scratchSelector = { channel: 0, type: '' };
+const omniSelector    = { channel: 0, type: '', name: undefined, value: undefined };
 
-function toArgsLength() {
-    return arguments.length;
+function isEmpty(object) {
+    for (const _ in object) return false;
+    return true;
 }
+
 
 function listen(port) {
-    // It's suggested here that we need to keep a reference to midi inputs
-    // hanging around to avoid garbage collection:
-    // https://code.google.com/p/chromium/issues/detail?id=163795#c123
-    //store.push(port);
-
-    // Port already has handler
-    if (port.onmidimessage) {
-        console.log('SHOULD NOT HAPPEN Port already listened', port.id, port.name);
-        return;
-    }
-
+    // Skip ports already wired to the singleton router
+    if (port.onmidimessage === fire) return;
     port.onmidimessage = fire;
-    port.onstatechange = statechange;
+    port.onstatechange = onPortStateChange;
 }
 
-function statechange(e) {
-    //console.log(e.type, port.state, port);
-    if (e.port.state !== 'connected') unlisten(e.port);
+function onPortStateChange(e) {
+    const port = e.port || e.target;
+    if (port && port.state !== 'connected') unlisten(port);
 }
 
 function unlisten(port) {
-    // Free port up for garbage collection.
-    //const i = store.indexOf(port);
-    //if (i > -1) { store.splice(i, 1); }
-    port.onmidimessage = null;
-    port.onstatechange = null;
+    // Only clear handlers owned by this router
+    if (port.onmidimessage === fire) port.onmidimessage = null;
+    if (port.onstatechange === onPortStateChange) port.onstatechange = null;
 }
 
 function listenToPort(port) {
-    if (DEBUG) log('listening to input', port.name);
-    if (port.state === 'connected') listen(port)
-    else unlisten(port);
+    if (globalThis.DEBUG) log('listening to input', port.name);
+    if (port.state === 'disconnected') unlisten(port);
+    else listen(port);
 }
 
 
-// Incoming message routing
+// Incoming message routing trie keyed by port id (or '' for omni port)
 
-const ports = {};
+const ports = create(null);
 
-function fire(e) {
-    // Normalise noteon 0 to noteoff
+export function fire(e) {
+    // Normalise noteon velocity 0 to noteoff
     normalise(e.data);
 
-    // Fire port-specific listeners, if port is defined and there are any
-    if (e.target && e.target.id) {
-        const portRoot = ports[e.target.id];
-        if (portRoot) { fireRoute(0, portRoot, e); }
+    // Fire port-specific listeners when port id is present
+    const portId = e.target && e.target.id;
+    if (portId) {
+        const portRoot = ports[portId];
+        if (portRoot) fireRoute(portRoot, e);
     }
 
-    // Fire port-generic listeners, if there are any
-    const allRoot = ports['undefined'];
-    if (allRoot) { fireRoute(0, allRoot, e); }
+    // Fire omni-port listeners
+    const allRoot = ports[''];
+    if (allRoot) fireRoute(allRoot, e);
 }
 
-function push(e, stream) {
-    ColdStream.push(stream, e);
-    return e;
+/**
+trigger(port, data, timeStamp = performance.now())
+Dispatches a synthetic MIDI message event through the singleton router.
+**/
+export function trigger(port, data, timeStamp = performance.now()) {
+    fire({ target: port || undefined, data, timeStamp });
 }
 
-function fireRoute(i, tree, e) {
-	var name   = e.data[i++];
-	var branch = tree[name];
-
-	if (name === undefined) {
-		branch && branch.reduce(push, e);
-	}
-	else {
-		branch && fireRoute(i, branch, e);
-		tree.undefined && tree.undefined.reduce(push, e);
-	}
+function dispatch(list, e) {
+    let n = 0;
+    while (n < list.length) {
+        const stream = list[n];
+        Stream.push(stream, e);
+        // Only advance when stream was not removed mid-dispatch
+        if (list[n] === stream) n++;
+    }
 }
 
-function getRoute(i, query, object) {
-	var name   = query[i++];
-	var branch = object[name];
+// Unrolled 3-level MIDI byte trie dispatch (status -> data1 -> data2, most specific first)
+function fireRoute(root, e) {
+    const data = e.data;
+    const t1   = root[data[0]];
 
-	return name === undefined ?
-		branch :
-		branch && getRoute(i, query, branch) ;
+    if (t1) {
+        const b1 = data[1];
+        if (b1 !== undefined) {
+            const t2 = t1[b1];
+            if (t2) {
+                const b2 = data[2];
+                if (b2 !== undefined) {
+                    // Depth 3: exact 3-byte match (leaf array)
+                    const t3 = t2[b2];
+                    if (t3) dispatch(t3, e);
+                }
+                // Depth 2: [status, data1] prefix match
+                if (t2.all) dispatch(t2.all, e);
+            }
+        }
+        // Depth 1: [status] prefix match
+        if (t1.all) dispatch(t1.all, e);
+    }
+
+    // Depth 0: omni match for all messages on this port root
+    if (root.all) dispatch(root.all, e);
 }
 
-function setRoute(i, query, object, stream) {
-	var name   = query[i++];
-	var branch = object[name];
+function setRoute(query, root, stream) {
+    const b0 = query[0];
+    if (b0 === undefined) {
+        (root.all || (root.all = [])).push(stream);
+        return;
+    }
 
-	return name === undefined ?
-		branch ? branch.push(stream) : (object[name] = [stream]) :
-		setRoute(i, query, branch || (object[name] = {}), stream) ;
+    const t1 = root[b0] || (root[b0] = create(null));
+    const b1 = query[1];
+    if (b1 === undefined) {
+        (t1.all || (t1.all = [])).push(stream);
+        return;
+    }
+
+    const t2 = t1[b1] || (t1[b1] = create(null));
+    const b2 = query[2];
+    if (b2 === undefined) {
+        (t2.all || (t2.all = [])).push(stream);
+        return;
+    }
+
+    // Depth 3 stores the subscriber list directly as a leaf array
+    (t2[b2] || (t2[b2] = [])).push(stream);
 }
 
 function removeRoute(query, root, stream) {
-	var streams = getRoute(0, query, root);
-	if (!streams) { return; }
-	remove(streams, stream);
+    const b0 = query[0];
+    if (b0 === undefined) {
+        if (!root.all) return;
+        remove(root.all, stream);
+        if (!root.all.length) delete root.all;
+        return;
+    }
+
+    const t1 = root[b0];
+    if (!t1) return;
+
+    const b1 = query[1];
+    if (b1 === undefined) {
+        if (!t1.all) return;
+        remove(t1.all, stream);
+        if (!t1.all.length) delete t1.all;
+        if (isEmpty(t1)) delete root[b0];
+        return;
+    }
+
+    const t2 = t1[b1];
+    if (!t2) return;
+
+    const b2 = query[2];
+    if (b2 === undefined) {
+        if (!t2.all) return;
+        remove(t2.all, stream);
+        if (!t2.all.length) delete t2.all;
+    }
+    else {
+        const t3 = t2[b2];
+        if (!t3) return;
+        remove(t3, stream);
+        if (!t3.length) delete t2[b2];
+    }
+
+    // Prune emptied ancestor branches so stopped routes leave zero dead nodes
+    if (isEmpty(t2)) delete t1[b1];
+    if (isEmpty(t1)) delete root[b0];
 }
 
 
@@ -123,28 +188,28 @@ function removeRoute(query, root, stream) {
 const query = {};
 
 function toNoteQuery(selector) {
-	query[0] = toStatus(selector.channel, selector.type);
-	query[1] = typeof selector.name === 'string' ?
+    query[0] = toStatus(selector.channel, selector.type);
+    query[1] = typeof selector.name === 'string' ?
         toNoteNumber(selector.name) :
-		selector.name ;
-	query[2] = selector.value;
-	return query;
+        selector.name ;
+    query[2] = selector.value;
+    return query;
 }
 
 function toControlQuery(selector) {
-	query[0] = toStatus(selector.channel, selector.type);
-	query[1] = typeof selector.name === 'string' ?
-		toControlNumber(selector.name) :
-		selector.name ;
-	query[2] = selector.value;
-	return query;
+    query[0] = toStatus(selector.channel, selector.type);
+    query[1] = typeof selector.name === 'string' ?
+        toControlNumber(selector.name) :
+        selector.name ;
+    query[2] = selector.value;
+    return query;
 }
 
 function toQuery(selector) {
-	query[0] = toStatus(selector.channel, selector.type);
-	query[1] = selector.name;
-	query[2] = selector.value;
-	return query;
+    query[0] = toStatus(selector.channel, selector.type);
+    query[1] = selector.name;
+    query[2] = selector.value;
+    return query;
 }
 
 function toSelectorType(selector) {
@@ -152,72 +217,64 @@ function toSelectorType(selector) {
     // objects as array selectors
     return typeof selector[0] === 'number' ? 'array' :
         selector.channel ? selector.type :
+        selector.type ? 'omni' :
         'array' ;
 }
 
 const setSelectorRoute = overload(toSelectorType, {
     'array': function(selector, root, stream) {
         // Use selector as query
-        setRoute(0, selector, root, stream);
+        setRoute(selector, root, stream);
+    },
+
+    'omni': function(selector, root, stream) {
+        // Fan out type selector across all 16 channels without mutating selector
+        omniSelector.type  = selector.type;
+        omniSelector.name  = selector.name;
+        omniSelector.value = selector.value;
+        for (let channel = 1; channel <= 16; channel++) {
+            omniSelector.channel = channel;
+            setSelectorRoute(omniSelector, root, stream);
+        }
     },
 
     'note': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
+        const q = toNoteQuery(selector);
 
-        query[0] = toStatus(selector.channel, 'noteon');
-        setRoute(0, query, root, stream);
+        q[0] = toStatus(selector.channel, 'noteon');
+        setRoute(q, root, stream);
 
-        query[0] = toStatus(selector.channel, 'noteoff');
-        setRoute(0, query, root, stream);
+        q[0] = toStatus(selector.channel, 'noteoff');
+        setRoute(q, root, stream);
     },
 
     'noteon': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        setRoute(0, query, root, stream);
+        setRoute(toNoteQuery(selector), root, stream);
     },
 
     'noteoff': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        setRoute(0, query, root, stream);
+        setRoute(toNoteQuery(selector), root, stream);
     },
 
     'polytouch': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        setRoute(0, query, root, stream);
+        setRoute(toNoteQuery(selector), root, stream);
     },
 
     'control': function(selector, root, stream) {
-        const query = toControlQuery(selector);
-        setRoute(0, query, root, stream);
+        setRoute(toControlQuery(selector), root, stream);
     },
 
     'undefined': function(selector, root, stream) {
-        // Listen to everything on the given channel
-
-        selector.type = 'note';
-        setSelectorRoute(selector, root, stream);
-
-        selector.type = 'control';
-        setSelectorRoute(selector, root, stream);
-
-        selector.type = 'pitch';
-        setSelectorRoute(selector, root, stream);
-
-        selector.type = 'polytouch';
-        setSelectorRoute(selector, root, stream);
-
-        selector.type = 'channeltouch';
-        setSelectorRoute(selector, root, stream);
-
-        selector.type = 'program';
-        setSelectorRoute(selector, root, stream);
-
-        delete selector.type;
+        // Listen to every message type on the given channel without mutating selector
+        scratchSelector.channel = selector.channel;
+        for (let i = 0; i < CHANNEL_TYPES.length; i++) {
+            scratchSelector.type = CHANNEL_TYPES[i];
+            setSelectorRoute(scratchSelector, root, stream);
+        }
     },
 
     default: function(selector, root, stream) {
-        var query = toQuery(selector);
-        setRoute(0, query, root, stream);
+        setRoute(toQuery(selector), root, stream);
     }
 });
 
@@ -226,63 +283,54 @@ const removeSelectorRoute = overload(toSelectorType, {
         removeRoute(selector, root, stream);
     },
 
+    'omni': function(selector, root, stream) {
+        // Unregister type selector across all 16 channels without mutating selector
+        omniSelector.type  = selector.type;
+        omniSelector.name  = selector.name;
+        omniSelector.value = selector.value;
+        for (let channel = 1; channel <= 16; channel++) {
+            omniSelector.channel = channel;
+            removeSelectorRoute(omniSelector, root, stream);
+        }
+    },
+
     'note': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
+        const q = toNoteQuery(selector);
 
-        query[0] = toStatus(selector.channel, 'noteon');
-        removeRoute(query, root, stream);
+        q[0] = toStatus(selector.channel, 'noteon');
+        removeRoute(q, root, stream);
 
-        query[0] = toStatus(selector.channel, 'noteoff');
-        removeRoute(query, root, stream);
+        q[0] = toStatus(selector.channel, 'noteoff');
+        removeRoute(q, root, stream);
     },
 
     'noteon': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        removeRoute(query, root, stream);
+        removeRoute(toNoteQuery(selector), root, stream);
     },
 
     'noteoff': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        removeRoute(query, root, stream);
+        removeRoute(toNoteQuery(selector), root, stream);
     },
 
     'polytouch': function(selector, root, stream) {
-        var query = toNoteQuery(selector);
-        removeRoute(query, root, stream);
+        removeRoute(toNoteQuery(selector), root, stream);
     },
 
     'control': function(selector, root, stream) {
-        var query = toControlQuery(selector);
-        removeRoute(query, root, stream);
+        removeRoute(toControlQuery(selector), root, stream);
     },
 
     'undefined': function(selector, root, stream) {
-        // Otherwise, there being no message type, remove stream from
-        // all types for this channel
-        selector.type = 'note';
-        removeSelectorRoute(selector, root, stream);
-
-        selector.type = 'control';
-        removeSelectorRoute(selector, root, stream);
-
-        selector.type = 'pitch';
-        removeSelectorRoute(selector, root, stream);
-
-        selector.type = 'polytouch';
-        removeSelectorRoute(selector, root, stream);
-
-        selector.type = 'channeltouch';
-        removeSelectorRoute(selector, root, stream);
-
-        selector.type = 'program';
-        removeSelectorRoute(selector, root, stream);
-
-        delete selector.type;
+        // Remove stream from every message type on this channel without mutating selector
+        scratchSelector.channel = selector.channel;
+        for (let i = 0; i < CHANNEL_TYPES.length; i++) {
+            scratchSelector.type = CHANNEL_TYPES[i];
+            removeSelectorRoute(scratchSelector, root, stream);
+        }
     },
 
     default: function(selector, root, stream) {
-        var query = toQuery(selector);
-        removeRoute(query, root, stream);
+        removeRoute(toQuery(selector), root, stream);
     }
 });
 
@@ -290,87 +338,54 @@ const removeSelectorRoute = overload(toSelectorType, {
 /**
 MIDIEvents(selector)
 
-Registers a handler `stream` for incoming MIDI events that match object
-`selector`. A selector is either an array (or array-like) in the form of a MIDI
-message `[status, data1, data2]`:
-
-```js
-// Create stream of CH1 NOTEON events
-events([144]);
-
-// Create stream of CH1 NOTEON C4 events
-events([144, 60], stream);
-
-// Create stream of CH1 NOTEON C4 127 events
-events([144, 60, 127], stream);
-```
-
-or a bit more conveniently an object of interpretive data of the form
-`{channel, type, name, value}`:
-
-```js
-// Create stream of CH2 NOTEON events
-events({ channel: 2, type: 'noteon' }, stream);
-
-// Create stream of CH2 NOTEOFF C4 events
-events({ channel: 2, type: 'noteoff', name: 'C4' }, stream)
-
-// Create stream of CH2 NOTEON and NOTEOFF C4 events
-events({ channel: 2, type: 'note', name: 'C4' }, stream)
-
-// Create stream of CH4 CONTROL 1 0 events
-events({ channel: 4, type: 'control', name: 'modulation', value: 0 }, stream)
-```
-
-Note that these selector properties are progressive. A selector may not have
-a `type` if it has no `channel`, it may not have a `name` without a `type`,
-and may not have a `value` without a `name` property. Selectors pre-create
-paths in a distribution tree that is optimised for incoming events to flow
-through.
-
-Finally, a selector may optionally have a property `port`, the id of an
-input port.
-
-```js
-// Create stream of CH4 CC 64 events from port '0123'
-events({ port: '0123', 0: 179, 1: 64 }}, stream);
-
-// Create stream of CH4 CC 64 events from port '0123'
-events({ port: '0123', channel: 4, type: 'control', name: 64 }}, stream);
-```
+Registers a `ColdStream` for incoming MIDI events matching `selector`. A
+selector is either an array (or array-like) MIDI prefix `[status, data1, data2]`
+or an object `{ port, channel, type, name, value }`.
 **/
 
-let init = 0;
+let inputs;
 
-class MIDIEvents extends ColdStream {
+export class MIDIEvents extends ColdStream {
+    #started = false;
+
     constructor(selector = {}) {
         super();
         this.selector = selector;
     }
 
     start() {
-        const selector = this.selector;
-        const id   = selector.port || 'undefined';
-        const root = ports[id] || (ports[id] = {});
+        if (this.#started || this.status === 'done') return this;
+        this.#started = true;
 
-        // Connect stream to output
+        const selector = this.selector;
+        const id       = selector.port || '';
+        const root     = ports[id] || (ports[id] = create(null));
+
+        // Register stream in singleton routing trie
         setSelectorRoute(selector, root, this);
 
-        // On first time only, start listening to ports
-        if (!init++) {
-            const inputs = new MIDIInputs();
+        // Start singleton WebMIDI input port listener once
+        if (!inputs) {
+            inputs = new MIDIInputs();
             inputs.each(listenToPort);
         }
 
-        return this;
+        return super.start();
     }
 
-    stop() {
+    [Stream.$stop]() {
+        if (this.status === 'done') return this;
+
         const selector = this.selector;
-        const id   = selector.port || 'undefined';
-        const root = ports[id] || (ports[id] = {});
-        removeSelectorRoute(this.selector, root, this);
-        return ColdStream.stop(this);
+        const id       = selector.port || '';
+        const root     = ports[id];
+        if (root) {
+            removeSelectorRoute(selector, root, this);
+            // Prune port root once its last route is removed
+            if (isEmpty(root)) delete ports[id];
+        }
+
+        return super[Stream.$stop]();
     }
 }
 

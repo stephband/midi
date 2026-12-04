@@ -1,40 +1,39 @@
 
-import noop            from 'fn/noop.js';
-import overload        from 'fn/overload.js';
-//import { MIDIOutputs } from './ports.js';
+import noop              from 'fn/noop.js';
+import Consumer          from 'fn/stream/consumer.js';
 import { createMessage } from './message.js';
 
-const assign = Object.assign;
 
-function MIDIOutput(port, channel = 1, fn = noop) {
-    this.port    = port;
-    this.channel = channel;
-    this.fn      = fn;
-}
+class MIDIOutput extends Consumer {
+    constructor(port, channel = 1, fn = noop) {
+        super();
+        this.port    = port;
+        this.channel = channel;
+        this.fn      = fn;
+    }
 
-assign(MIDIOutput.prototype, {
-    push: function(event) {
+    push(event) {
         if (!this.port) return;
 
         const time = event[0] || performance.now();
         const type = event[1];
 
         if (type === 'start') {
-            const message = createMessage(this.channel, 'noteon',  event[2], event[3]);
+            const message = createMessage(this.channel, 'noteon', event[2], event[3]);
             this.port.send(message, time);
             this.fn(message);
             return;
         }
 
         if (type === 'stop') {
-            const message = createMessage(this.channel, 'noteoff',  event[2], event[3]);
+            const message = createMessage(this.channel, 'noteoff', event[2], event[3]);
             this.port.send(message, time);
             this.fn(message);
             return;
         }
 
         if (type === 'note') {
-            const message1 = createMessage(this.channel, 'noteon',  event[2], event[3]);
+            const message1 = createMessage(this.channel, 'noteon', event[2], event[3]);
             const message2 = createMessage(this.channel, 'noteoff', event[2], event[3]);
             this.port.send(message1, time);
             this.port.send(message2, time + 1000 * event[4]);
@@ -66,13 +65,13 @@ assign(MIDIOutput.prototype, {
         }
 
         console.warn('Attempt to send "' + type + '" event to MIDIOut – event type not translateable to MIDI');
-    },
-
-    stop: function() {
-        this.midi && this.midi.removeEventListener('statechange', this);
-        return stop(this);
     }
-});
+
+    [Consumer.$stop]() {
+        if (this.midi) this.midi.removeEventListener('statechange', this);
+        return super[Consumer.$stop]();
+    }
+}
 
 export default function MIDIOut(selector, debugFn) {
     return new MIDIOutput(selector.port, selector.channel, debugFn);

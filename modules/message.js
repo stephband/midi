@@ -1,6 +1,6 @@
 import clamp from 'fn/clamp.js';
-import { signedFloatToInt14, bytesToSignedFloat, bytesToWeightedFloat  } from './bytes.js';
-import { toStatus as toStatusByteByte, toChannel as byteToChannel, toType as byteToType } from './status.js';
+import { signedFloatToInt14, bytesToSignedFloat, bytesToWeightedFloat } from './bytes.js';
+import { toChannel as byteToChannel, toType as byteToType } from './status.js';
 import { toNoteNumber }    from './note.js';
 import { toControlNumber } from './control.js';
 
@@ -126,18 +126,18 @@ const create = {
         );
     },
 
-    'program': (channel, type, number) => Uint8Array.of(
+    'program': (channel, number) => Uint8Array.of(
         // Status
         191 + channel,
         // Number
         number,
         // Nothing
         0
-    ),
+    )
 };
 
 export function createMessage(channel, type, name, value) {
-    return create[type](channel, type, name, value);
+    return create[type](channel, name, value);
 }
 
 /**

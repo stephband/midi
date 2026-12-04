@@ -1,129 +1,212 @@
 
-import nothing    from 'fn/nothing.js';
 import remove     from 'fn/remove.js';
+import Stream     from 'fn/stream/stream.js';
 import ColdStream from 'fn/stream/cold-stream.js';
-import { log, logGroup, logGroupEnd } from './log.js';
+import { log }    from './log.js';
 
 
-const inputs = [];
+// Active ColdStream subscribers for input and output port discovery
+const inputStreams  = [];
+const outputStreams = [];
 
+/**
+inputPorts
+Shared live registry of connected `MIDIInput` ports keyed by `port.id`.
+**/
+export const inputPorts = {};
+
+/**
+outputPorts
+Shared live registry of connected `MIDIOutput` ports keyed by `port.id`.
+**/
+export const outputPorts = {};
 
 let promise;
 
 
-function request(options) {
+function dispatch(streams, port) {
+    let n = 0;
+    while (n < streams.length) {
+        const stream = streams[n];
+        Stream.push(stream, port);
+        // Only advance when stream was not removed mid-push
+        if (streams[n] === stream) n++;
+    }
+}
+
+function connectPort(port) {
+    if (!port || !port.id) return;
+
+    const isInput  = port.type === 'input';
+    const isOutput = port.type === 'output';
+    if (!isInput && !isOutput) return;
+
+    const registry = isInput ? inputPorts : outputPorts;
+    // Ignore duplicate statechange fired when port.connection flips to 'open'
+    if (registry[port.id] === port) return;
+
+    registry[port.id] = port;
+    dispatch(isInput ? inputStreams : outputStreams, port);
+}
+
+function disconnectPort(port) {
+    if (!port || !port.id) return;
+
+    const registry = port.type === 'input' ? inputPorts :
+        port.type === 'output' ? outputPorts :
+        null ;
+    if (!registry || registry[port.id] !== port) return;
+
+    delete registry[port.id];
+}
+
+function onStateChange(e) {
+    const port = e.port || e.target;
+    if (!port) return;
+
+    if (globalThis.DEBUG) log('port statechange ' + port.state, port.name);
+
+    if (port.state === 'connected') connectPort(port);
+    else disconnectPort(port);
+}
+
+
+/**
+request(options)
+Requests WebMIDI access once, caches the resulting promise, wires
+`midi.onstatechange`, and registers all currently connected ports.
+**/
+export function request(options) {
     if (promise) return promise;
 
-    // Cache the request so there's only ever one
-    return promise || (promise = navigator.requestMIDIAccess ?
+    // Cache the request so there is only ever one MIDIAccess handle
+    return promise = (globalThis.navigator && typeof navigator.requestMIDIAccess === 'function') ?
         navigator
         .requestMIDIAccess(options)
         .then((midi) => {
-            if (midi.onstatechange) {
-                // Check we are not overriding onstatechange. We have to do this
-                // because Chrome does not send anything to midi.addEventListener(),
-                // so we can't use that to attach multiple listeners
-                throw new Error('midi.onstatechange may only be assigned once (Chrome bug)')
+            if (midi.onstatechange && midi.onstatechange !== onStateChange) {
+                // Chrome does not fire midi.addEventListener('statechange'),
+                // so guard against clobbering another onstatechange handler
+                throw new Error('midi.onstatechange may only be assigned once (Chrome bug)');
             }
 
-            midi.onstatechange = statechange;
+            midi.onstatechange = onStateChange;
+
+            // Register already-connected inputs and outputs
+            for (const [, port] of midi.inputs) {
+                if (port.state === 'connected') connectPort(port);
+            }
+            for (const [, port] of midi.outputs) {
+                if (port.state === 'connected') connectPort(port);
+            }
+
             return midi;
         }) :
-        Promise.reject("Browser does not support the WebMIDI API.")
-    );
+        Promise.reject('Browser does not support the WebMIDI API.') ;
 }
 
-function statechange(e) {
-    const port = e.port;
+/**
+addPort(port)
+Registers a `MIDIInput` or `MIDIOutput` port (useful for virtual ports and
+tests). Connected ports are added to `inputPorts` / `outputPorts` and pushed
+to active `MIDIInputs` / `MIDIOutputs` streams.
+**/
+export function addPort(port) {
+    if (!port) return;
+    if (port.state === 'disconnected') disconnectPort(port);
+    else connectPort(port);
+}
 
-    // statechange fires when port.state OR port.connection changes, however
-    // port.connection only changes to open when we start reading from a port
-    // via onmidimessage. We want to ignore that change here, and only track
-    // port.state, so cache last state and check changes against cache.
-    if (port.state === port._state) return;
-    port._state = port.state;
-
-    if (DEBUG) log('port statechange ' + port.state, port.name);
-
-    if (port.state === 'connected') {
-        // Push port to inputs or outputs
-        const streams =
-            port.type === 'input' ? inputs :
-            port.type === 'output' ? outputs :
-            nothing ;
-
-        let n = -1;
-        while (streams[++n]) ColdStream.push(streams[n], port);
+/**
+removePort(port)
+Removes a port from `inputPorts` / `outputPorts` and notifies its
+`onstatechange` handler when present.
+**/
+export function removePort(port) {
+    if (!port) return;
+    disconnectPort(port);
+    if (typeof port.onstatechange === 'function') {
+        port.onstatechange({ port, target: port });
     }
+}
+
+/**
+getInput(id)
+Returns the connected `MIDIInput` port for `id`, or `undefined`.
+**/
+export function getInput(id) {
+    return inputPorts[id];
+}
+
+/**
+getOutput(id)
+Returns the connected `MIDIOutput` port for `id`, or `undefined`.
+**/
+export function getOutput(id) {
+    return outputPorts[id];
 }
 
 
 /**
 MIDIInputs()
-Creates a stream of MIDI input ports. A port is streamed whenever its `.state`
-is `'connected'` and its `.connection` is `'open'`.
+Cold stream of connected `MIDIInput` ports. Emits all currently connected input
+ports on start and any ports connected subsequently.
 **/
-
 export class MIDIInputs extends ColdStream {
+    #started = false;
+
     start() {
-        request().then((midi) => {
-            // In case stream was stopped before promise resolved
-            if (this.status === 'done') return;
+        if (this.#started || this.status === 'done') return this;
+        this.#started = true;
 
-            // Push connected MIDI ports
-            let id, port;
-            for ([id, port] of midi.inputs) {
-                // Cache state so statechange does not push port to MIDIInputs
-                // when port.connection changes
-                port._state = port.state;
-                if (port.state === 'connected') {
-                    ColdStream.push(this, port);
-                }
-            }
+        // Register before emitting so synchronously or asynchronously added ports arrive
+        inputStreams.push(this);
 
-            inputs.push(this);
-        });
+        // Push already-connected input ports synchronously
+        for (const id in inputPorts) {
+            Stream.push(this, inputPorts[id]);
+            if (this.status === 'done') return this;
+        }
 
+        // Kick off WebMIDI discovery (silently ignored when WebMIDI is unavailable)
+        request().catch(() => {});
         return super.start();
     }
 
-    stop() {
-        remove(inputs, this);
-        return super.stop();
+    [Stream.$stop]() {
+        remove(inputStreams, this);
+        return super[Stream.$stop]();
     }
 }
 
 /**
 MIDIOutputs()
-Creates a stream of MIDI output ports. A port is streamed whenever its `.state`
-is `'connected'` and its `.connection` is `'open'`.
+Cold stream of connected `MIDIOutput` ports. Emits all currently connected output
+ports on start and any ports connected subsequently.
 **/
-
 export class MIDIOutputs extends ColdStream {
+    #started = false;
+
     start() {
-        request().then((midi) => {
-            // In case stream was stopped before promise resolved
-            if (this.status === 'done') return;
+        if (this.#started || this.status === 'done') return this;
+        this.#started = true;
 
-            // Push connected MIDI ports
-            let id, port;
-            for ([id, port] of midi.outputs) {
-                // Cache state so statechange does not push port to MIDIInputs
-                // when port.connection changes
-                port._state = port.state;
-                if (port.state === 'connected') {
-                    ColdStream.push(this, port);
-                }
-            }
+        // Register before emitting so synchronously or asynchronously added ports arrive
+        outputStreams.push(this);
 
-            outputs.push(this);
-        });
+        // Push already-connected output ports synchronously
+        for (const id in outputPorts) {
+            Stream.push(this, outputPorts[id]);
+            if (this.status === 'done') return this;
+        }
 
+        // Kick off WebMIDI discovery (silently ignored when WebMIDI is unavailable)
+        request().catch(() => {});
         return super.start();
     }
 
-    stop() {
-        remove(outputs, this);
-        return super.stop();
+    [Stream.$stop]() {
+        remove(outputStreams, this);
+        return super[Stream.$stop]();
     }
 }

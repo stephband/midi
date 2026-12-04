@@ -1,0 +1,14 @@
+{
+    "imports": {
+        "dom/":     "../dom/modules/",
+        "fn/":      "../fn/modules/",
+        "bolt/":    "../bolt-2/",
+        "literal/": "../literal/"
+    },
+
+    "test": {
+        "include": ["test.js"]
+    },
+
+    "lock": false
+}
